@@ -3,14 +3,17 @@
  * the geocoders live in ./geocode.js (shared with the pin-drop builder).
  * This file owns the map and the DOM. */
 
-import { classify, inCounty, parseBlock, describe } from './classify.js';
-import { geocode } from './geocode.js';
+// Versioned imports: GitHub Pages caches each file separately for 10 minutes,
+// so a new app.js must not pair with a stale classify.js / geocode.js.
+import { locate, parseBlock, describe } from './classify.js?v=4';
+import { geocode } from './geocode.js?v=4';
 
 // Arlington County bounds — used only to constrain the map's pannable area.
 const COUNTY_BBOX = [-77.1723, 38.8275, -77.0310, 38.9344];
 
 let hoods = null;          // FeatureCollection of neighborhood polygons
 let countyRing = null;     // simplified Arlington County outline
+let jurisdictions = null;  // neighboring counties/cities (null if it failed to load)
 let marker = null;
 let hoverId = null;
 
@@ -32,9 +35,12 @@ const dataReady = Promise.all([
   fetch('./neighborhoods.json').then((r) => r.json()),
   fetch('./labels.json').then((r) => r.json()),
   fetch('./county.json').then((r) => r.json()),
-]).then(([h, l, c]) => {
+  // Optional: without it the app still answers for Arlington, just as before.
+  fetch('./jurisdictions.json').then((r) => r.json()).catch(() => null),
+]).then(([h, l, c, j]) => {
   hoods = h;
   countyRing = c.ring;
+  jurisdictions = j;
   return { hoods: h, labels: l };
 });
 
@@ -75,6 +81,23 @@ map.on('load', async () => {
     },
   }, firstSymbol);
 
+  // County / city lines, so it's visible where Arlington ends and Falls
+  // Church, Alexandria or Fairfax County begins. Solid, because neighbors
+  // each draw their shared edge.
+  if (jurisdictions) {
+    map.addSource('jurisdictions', { type: 'geojson', data: jurisdictions });
+    map.addLayer({
+      id: 'jurisdictions-line',
+      type: 'line',
+      source: 'jurisdictions',
+      paint: {
+        'line-color': '#7b3fa0',
+        'line-opacity': 0.55,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 16, 3],
+      },
+    }, firstSymbol);
+  }
+
   map.addLayer({
     id: 'hoods-label',
     type: 'symbol',
@@ -110,7 +133,8 @@ map.on('load', async () => {
 
   map.on('click', (e) => {
     placeMarker(e.lngLat.lng, e.lngLat.lat);
-    renderResult('Clicked point', classify(hoods, countyRing, e.lngLat.lng, e.lngLat.lat), null);
+    renderResult('Clicked point',
+      locate(hoods, countyRing, jurisdictions, e.lngLat.lng, e.lngLat.lat), null);
   });
 });
 
@@ -130,18 +154,18 @@ form.addEventListener('submit', async (e) => {
   const query = parseBlock(raw); // "2000 block of N Quincy St" -> "2050 N Quincy St"
 
   showMessage('Searching…');
-  const geo = await geocode(query);
-  // The main map is Arlington-only: nearby out-of-county hits are treated
-  // as not found, exactly as before.
-  if (!geo || !inCounty(countyRing, geo.lng, geo.lat)) {
-    showMessage("Couldn't find that address in Arlington. Try a street address " +
-      "like “3100 Columbia Pike” or “2000 block of N Quincy St”.", true);
+  const geo = await geocode(query); // null unless in or just around Arlington
+  const res = geo && locate(hoods, countyRing, jurisdictions, geo.lng, geo.lat);
+  if (!geo || res.kind === 'outside') {
+    showMessage("Couldn't find that address in or near Arlington. Try a street " +
+      "address like “3100 Columbia Pike” or “2000 block of N Quincy St” — and add " +
+      "the city for places outside Arlington (“300 Park Ave, Falls Church”).", true);
     return;
   }
 
   placeMarker(geo.lng, geo.lat);
   map.flyTo({ center: [geo.lng, geo.lat], zoom: 15.5 });
-  renderResult(raw, classify(hoods, countyRing, geo.lng, geo.lat), geo);
+  renderResult(raw, res, geo);
 });
 
 function placeMarker(lng, lat) {
@@ -170,6 +194,9 @@ function renderResult(label, res, geo) {
   let html = '';
   if (d.status === 'outside_arlington') {
     html = `<div class="headline">That point is outside Arlington County.</div>`;
+  } else if (d.status === 'other_jurisdiction') {
+    html = `<div class="headline"><b>${esc(label)}</b> is in
+      <b>${esc(d.jurisdictionPhrase)}</b>, outside Arlington.</div>`;
   } else if (d.status === 'unassigned') {
     html = `<div class="headline"><b>${esc(label)}</b> isn't in any neighborhood —
       the Pentagon, Arlington National Cemetery, Reagan National Airport, parkway land
@@ -180,6 +207,9 @@ function renderResult(label, res, geo) {
     if (d.borderPhrase) {
       html += `<div class="border-note">${esc(d.borderPhrase)}</div>`;
     }
+  }
+  if (d.jurisdictionBorderPhrase) {
+    html += `<div class="border-note">${esc(d.jurisdictionBorderPhrase)}</div>`;
   }
   if (geo) {
     html += `<div class="source">Matched: ${esc(geo.matched)} · via ${esc(geo.source)}</div>`;

@@ -71,9 +71,32 @@ it — it usually means a typo or a location too far from Arlington.
   nothing is stored. To change pins after publishing, generate a new embed
   and replace the iframe in the article.
 - The same connector also offers `lookup_neighborhood` /
-  `lookup_by_coordinates` (which neighborhood is this address in, including
-  "on the border of X and Y") and `list_neighborhoods` (canonical spellings)
-  — use those for phrasing, and `generate_pin_embed` for the map itself.
+  `lookup_by_coordinates` and `list_neighborhoods` (canonical spellings) —
+  use those for phrasing (see below), and `generate_pin_embed` for the map
+  itself.
+
+## Checking where an address is
+
+`lookup_neighborhood` takes an address, block or intersection and says where
+it is:
+
+- **In Arlington:** the ARLnow neighborhood, plus "On the border of the X and
+  Y neighborhoods." when it sits near a neighborhood line.
+- **Just outside Arlington:** `status: "other_jurisdiction"` and the
+  jurisdiction — "the City of Falls Church", "the City of Alexandria",
+  "Fairfax County", "Washington, D.C." There are no neighborhoods outside
+  Arlington.
+- **Near a county or city line:** `jurisdictionBorderPhrase`, e.g. "On the
+  border of Arlington and Falls Church."
+
+Every result has a `jurisdiction` field. Trust it over the mailing address:
+most "Falls Church, VA" addresses are actually in Fairfax County, and the tool
+reports the real jurisdiction. Include the city when asking about a place
+outside Arlington (`"300 Park Ave, Falls Church"`). Addresses just outside
+Arlington are placed by a less precise geocoder, so for one right on a
+boundary street, treat the answer as "on the line" rather than certain.
+Anything more than a few miles from Arlington returns "Address not found in or
+near Arlington."
 
 ## Example exchange
 

@@ -6,7 +6,7 @@
 
 // Versioned import: these exports are newer than some cached classify.js
 // copies, and GitHub Pages caches each file independently for 10 minutes.
-import { inEmbedArea, jurisdictionName } from './classify.js?v=3';
+import { inEmbedArea, jurisdictionName } from './classify.js?v=4';
 
 const ARL_GEOCODER =
   'https://arlgis.arlingtonva.us/arcgis/rest/services/Geoprocessing/' +

@@ -4,20 +4,23 @@
  * Falls Church, Alexandria, D.C.) are allowed and get their jurisdiction in
  * place of a neighborhood. Fully stateless: nothing is saved server-side. */
 
-import { classify, describe, parseBlock } from './classify.js?v=3';
-import { geocode, lookupJurisdiction } from './geocode.js?v=3';
+import { locate, describe, parseBlock } from './classify.js?v=4';
+import { geocode, lookupJurisdiction } from './geocode.js?v=4';
 
 const EMBED_BASE = 'https://map.arlnow.com/embed.html';
 const MAX_PINS = 20;
 
 let hoods = null;
 let countyRing = null;
+let jurisdictions = null; // null if it failed to load; Census lookup covers it
 const dataReady = Promise.all([
   fetch('./neighborhoods.json').then((r) => r.json()),
   fetch('./county.json').then((r) => r.json()),
-]).then(([h, c]) => {
+  fetch('./jurisdictions.json').then((r) => r.json()).catch(() => null),
+]).then(([h, c, j]) => {
   hoods = h;
   countyRing = c.ring;
+  jurisdictions = j;
 });
 
 // { lat, lng, label, hood, sub } — `hood` is what the list shows (neighborhood
@@ -40,10 +43,12 @@ const copyBtn = document.getElementById('copy-btn');
 // "2100 CLARENDON BLVD, ARLINGTON, VIRGINIA" -> "2100 Clarendon Blvd"
 function defaultLabel(matched) {
   const street = matched.split(',')[0].trim();
-  return street.replace(/\S+/g, (w) =>
-    /^\d/.test(w) || /^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(w)
-      ? w.toUpperCase()
-      : w[0].toUpperCase() + w.slice(1).toLowerCase());
+  return street.replace(/\S+/g, (w) => {
+    if (/^\d+(?:st|nd|rd|th)$/i.test(w)) return w.toLowerCase(); // "33RD" -> "33rd"
+    if (/^\d/.test(w)) return w;
+    if (/^(?:N|S|E|W|NE|NW|SE|SW)$/i.test(w)) return w.toUpperCase();
+    return w[0].toUpperCase() + w.slice(1).toLowerCase();
+  });
 }
 
 function showStatus(text, isError = false) {
@@ -107,7 +112,7 @@ form.addEventListener('submit', async (e) => {
       failed.push(q);
       continue;
     }
-    const d = describe(classify(hoods, countyRing, geo.lng, geo.lat));
+    const d = describe(locate(hoods, countyRing, jurisdictions, geo.lng, geo.lat));
     const pin = {
       lat: +geo.lat.toFixed(5),
       lng: +geo.lng.toFixed(5),
@@ -117,8 +122,12 @@ form.addEventListener('submit', async (e) => {
     };
     if (d.status === 'in_neighborhood') {
       pin.hood = d.neighborhood;
-    } else if (d.status === 'outside_arlington') {
+    } else if (d.status === 'other_jurisdiction') {
       // Just over the line: caption with the jurisdiction instead.
+      pin.sub = d.jurisdiction;
+      pin.hood = pin.sub;
+    } else if (d.status === 'outside_arlington') {
+      // No bundled boundary answered (data failed to load): ask the Census.
       pin.sub = (await lookupJurisdiction(geo.lng, geo.lat)) || 'Outside Arlington';
       pin.hood = pin.sub;
     }

@@ -110,7 +110,9 @@ export function classify(hoods, countyRing, lng, lat) {
     if (dists[0] && dists[0].d <= EDGE_M) {
       containing.push(dists.shift().name); // numerically on an edge
     } else {
-      if (!inCounty(countyRing, lng, lat) || !dists[0]) return { kind: 'outside' };
+      if (!inCounty(countyRing, lng, lat) || !dists[0]) {
+        return { kind: 'outside', nearest: dists[0] || null };
+      }
       return { kind: 'unassigned', nearest: dists[0] };
     }
   }
@@ -119,6 +121,57 @@ export function classify(hoods, countyRing, lng, lat) {
     .concat(dists.filter((x) => x.d <= BORDER_M))
     .slice(0, 2);
   return { kind: 'inside', primary: containing[0], partners };
+}
+
+// The simplified jurisdiction polygons (docs/jurisdictions.json) leave slivers
+// a few meters wide between neighbors; a point in one belongs to the nearest.
+const GAP_M = 30;
+
+// A jurisdiction line only reads as a "border" on land. Across the Potomac
+// (Virginia vs. D.C. or Maryland) it is a shoreline, so don't report it.
+function sharesLandBorder(a, b) {
+  return (a === 'VA') === (b === 'VA');
+}
+
+// classify() plus jurisdictions: which county / independent city / D.C. the
+// point is in, and any other jurisdiction whose line it sits on.
+//   -> classify()'s result, with `jurisdiction` (caption name),
+//      `jurisdictionPhrase` (sentence form) and `lines` (bordering
+//      jurisdictions) added, or
+//      { kind: 'jurisdiction', ... } for a point outside Arlington.
+// Neighborhood polygons win over the jurisdiction lines, so anything inside
+// an ARLnow neighborhood is Arlington no matter what the Census line says.
+// Without jurisdiction data this is exactly classify().
+export function locate(hoods, countyRing, jurisdictions, lng, lat) {
+  const res = classify(hoods, countyRing, lng, lat);
+  if (!jurisdictions) return res;
+
+  const ds = jurisdictions.features.map((f) => ({
+    p: f.properties,
+    d: featureContains(f, lng, lat) ? 0 : featureDistance(f, lng, lat),
+  })).sort((a, b) => a.d - b.d);
+
+  let home;
+  if (res.kind === 'inside') {
+    home = ds.find((x) => x.p.name === 'Arlington')?.p;
+  } else {
+    home = ds[0] && ds[0].d <= GAP_M ? ds[0].p : null;
+  }
+  if (!home) return res; // beyond the mapped area
+
+  let out;
+  if (res.kind === 'inside') out = { ...res };
+  else if (home.name !== 'Arlington') out = { kind: 'jurisdiction' };
+  else if (res.nearest) out = { kind: 'unassigned', nearest: res.nearest };
+  else return res;
+
+  out.jurisdiction = home.name;
+  out.jurisdictionPhrase = home.phrase;
+  out.lines = ds
+    .filter((x) => x.p !== home && x.d <= BORDER_M && sharesLandBorder(home.state, x.p.state))
+    .slice(0, 2)
+    .map((x) => x.p.name);
+  return out;
 }
 
 // "2000 block of N Quincy St" -> "2050 N Quincy St" (mid-block). Returns the
@@ -133,26 +186,45 @@ export function fmtDistance(m) {
   return feet < 1000 ? `${Math.round(feet / 10) * 10} feet` : `${(m / 1609.34).toFixed(1)} miles`;
 }
 
-// Turn a classify() result into presentation-neutral semantics that both the
-// website and the MCP server format their own way. The "On the border of …"
-// phrasing lives here so both say it identically.
+function listPhrase(names) {
+  return names.length === 2
+    ? `${names[0]} and ${names[1]}`
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+// Turn a classify() or locate() result into presentation-neutral semantics
+// that both the website and the MCP server format their own way. The "On the
+// border of …" phrasing lives here so both say it identically.
+//
+// locate() results also carry `jurisdiction` ("Arlington", "Falls Church"),
+// `jurisdictionBorder` and `jurisdictionBorderPhrase` ("On the border of
+// Arlington and Falls Church."); a point outside Arlington has status
+// 'other_jurisdiction' and a sentence-form `jurisdictionPhrase` ("the City of
+// Falls Church").
 export function describe(res) {
+  const j = {};
+  if (res.jurisdiction) {
+    j.jurisdiction = res.jurisdiction;
+    j.jurisdictionBorder = res.lines;
+    j.jurisdictionBorderPhrase = res.lines.length
+      ? `On the border of ${listPhrase([res.jurisdiction, ...res.lines])}.`
+      : null;
+  }
+  if (res.kind === 'jurisdiction') {
+    return { status: 'other_jurisdiction', jurisdictionPhrase: res.jurisdictionPhrase, ...j };
+  }
   if (res.kind === 'outside') return { status: 'outside_arlington' };
   if (res.kind === 'unassigned') {
     return {
       status: 'unassigned',
       nearest: res.nearest.name,
       distanceText: fmtDistance(res.nearest.d),
+      ...j,
     };
   }
   const onBorder = res.partners.map((p) => p.name);
-  let borderPhrase = null;
-  if (onBorder.length) {
-    const names = [res.primary, ...onBorder];
-    const list = names.length === 2
-      ? `${names[0]} and ${names[1]}`
-      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-    borderPhrase = `On the border of the ${list} neighborhoods.`;
-  }
-  return { status: 'in_neighborhood', neighborhood: res.primary, onBorder, borderPhrase };
+  const borderPhrase = onBorder.length
+    ? `On the border of the ${listPhrase([res.primary, ...onBorder])} neighborhoods.`
+    : null;
+  return { status: 'in_neighborhood', neighborhood: res.primary, onBorder, borderPhrase, ...j };
 }
