@@ -4,8 +4,8 @@
  * Falls Church, Alexandria, D.C.) are allowed and get their jurisdiction in
  * place of a neighborhood. Fully stateless: nothing is saved server-side. */
 
-import { locate, describe, parseBlock } from './classify.js?v=4';
-import { geocode, lookupJurisdiction } from './geocode.js?v=4';
+import { locate, describe, parseBlock } from './classify.js?v=5';
+import { geocode, lookupJurisdiction } from './geocode.js?v=5';
 
 const EMBED_BASE = 'https://map.arlnow.com/embed.html';
 const MAX_PINS = 20;

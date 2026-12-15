@@ -40,6 +40,9 @@ await call({ pins: [
   { address: '100 King St, Alexandria, VA' },
   { address: '1600 Pennsylvania Ave NW, Washington DC' },
 ]});
+// embeds stay limited to the Arlington-area map: Reston is in the lookup
+// region but too far for a pin
+await call({ pins: [{ address: '300 Park Ave, Falls Church' }, { address: '11900 Market St, Reston, VA' }] });
 // mixed near/far + fully out of range
 await call({ pins: [{ address: '4420 33rd St N' }, { address: '350 5th Ave, New York' }] });
 await call({ pins: [{ address: '350 5th Ave, New York' }] });

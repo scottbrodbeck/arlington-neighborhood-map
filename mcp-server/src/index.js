@@ -4,15 +4,20 @@
  * connector. Reuses the website's exact border algorithm (docs/classify.js)
  * and polygon data so answers can never drift from the public map.
  *
- * SCOPE GUARD — Arlington County, Virginia and its immediate surroundings only.
- * Addresses are geocoded by Arlington County GIS first, then the U.S. Census
- * geocoder, and anything outside EMBED_BOUNDS (Arlington plus a few miles —
- * the area the maps can show) is discarded: the answer is a flat "not found
- * in or near Arlington" with NO coordinates or matched address, so the server
- * cannot be repurposed as a general geocoder. Inside that area, a point
- * outside Arlington gets its jurisdiction (Falls Church, Alexandria, Fairfax
- * County, D.C.) from the bundled boundaries in docs/jurisdictions.json;
- * neighborhoods exist for Arlington only.
+ * SCOPE GUARD — Arlington and the Northern Virginia jurisdictions around it.
+ * Addresses are geocoded by Arlington County GIS first, then Virginia's
+ * statewide geocoder (VGIN), then the U.S. Census geocoder, and anything
+ * outside the lookup region is discarded: the answer
+ * is a flat "not found" with NO coordinates or matched address, so the server
+ * cannot be repurposed as a general geocoder. Two regions:
+ *   - lookups: all of Fairfax County, the City of Fairfax, Falls Church,
+ *     Alexandria and Arlington, plus the edges of what borders them (the bbox
+ *     in data/jurisdictions-region.json);
+ *   - pin embeds: EMBED_BOUNDS, the few miles around Arlington that the embed
+ *     map can show.
+ * A point outside Arlington gets its jurisdiction from the bundled boundaries
+ * (built by scripts/build_jurisdictions.py); neighborhoods exist for
+ * Arlington only.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { McpAgent } from 'agents/mcp';
@@ -20,9 +25,16 @@ import { z } from 'zod';
 import { locate, parseBlock, describe, inEmbedArea } from '../../docs/classify.js';
 import neighborhoods from '../../docs/neighborhoods.json';
 import countyData from '../../docs/county.json';
-import jurisdictions from '../../docs/jurisdictions.json';
+// Same polygons as the site's docs/jurisdictions.json, clipped to the wider
+// lookup region instead of the map area.
+import jurisdictions from '../data/jurisdictions-region.json';
 
 const countyRing = countyData.ring;
+
+const [LOOKUP_W, LOOKUP_S, LOOKUP_E, LOOKUP_N] = jurisdictions.bbox;
+function inLookupArea(lng, lat) {
+  return lng >= LOOKUP_W && lng <= LOOKUP_E && lat >= LOOKUP_S && lat <= LOOKUP_N;
+}
 
 // Neighborhood (Arlington) or jurisdiction (just outside it) for a point.
 function locatePoint(lng, lat) {
@@ -32,6 +44,12 @@ function locatePoint(lng, lat) {
 const ARL_GEOCODER =
   'https://arlgis.arlingtonva.us/arcgis/rest/services/Geoprocessing/' +
   'Composite_AddPnt_Stnet/GeocodeServer/findAddressCandidates';
+// Virginia's statewide locator (VGIN): building-level address points for
+// every locality, so it places Fairfax County, Falls Church and Alexandria
+// addresses the way Arlington GIS places Arlington ones.
+const VA_GEOCODER =
+  'https://vginmaps.vdem.virginia.gov/arcgis/rest/services/Geocoding/' +
+  'VGIN_Composite_Locator/GeocodeServer/findAddressCandidates';
 const CENSUS = 'https://geocoding.geo.census.gov/geocoder';
 
 // Arlington County's own geocoder — authoritative for the county, and it
@@ -59,6 +77,46 @@ async function geocodeArlington(query) {
   return { lng: c.location.x, lat: c.location.y, matched: c.address };
 }
 
+// Only real address matches — not a street's centroid, a ZIP code or a
+// landmark guess.
+const VA_ADDR_TYPES = new Set([
+  'PointAddress', 'Subaddress', 'StreetAddress', 'StreetAddressExt', 'StreetInt',
+]);
+
+// Virginia statewide geocoder, keeping only hits inside `inArea`. A query
+// without a state gets ", VA" appended as a second try.
+async function geocodeVirginia(query, inArea) {
+  const variants = /\bva\b|virginia|\bdc\b|d\.c\./i.test(query)
+    ? [query]
+    : [query, `${query}, VA`];
+  for (const q of variants) {
+    let data;
+    try {
+      const res = await fetch(`${VA_GEOCODER}?${new URLSearchParams({
+        SingleLine: q,
+        outSR: '4326',
+        outFields: 'Loc_name,Addr_type',
+        maxLocations: '10',
+        f: 'json',
+      })}`);
+      if (!res.ok) continue;
+      data = await res.json();
+    } catch {
+      continue;
+    }
+    const ok = (data.candidates || []).filter((c) =>
+      c.score >= 90 && VA_ADDR_TYPES.has(c.attributes?.Addr_type) &&
+      inArea(c.location.x, c.location.y));
+    if (!ok.length) continue;
+    ok.sort((a, b) =>
+      (b.score - a.score) ||
+      ((b.attributes?.Addr_type === 'PointAddress') - (a.attributes?.Addr_type === 'PointAddress')));
+    const c = ok[0];
+    return { lng: c.location.x, lat: c.location.y, matched: c.address };
+  }
+  return null;
+}
+
 async function censusJson(path, params) {
   try {
     const res = await fetch(`${CENSUS}/${path}?${new URLSearchParams({
@@ -70,10 +128,10 @@ async function censusJson(path, params) {
   }
 }
 
-// Census fallback for what Arlington GIS can't place: tries the query with
-// Arlington assumed, then just Virginia, and keeps only hits inside the embed
-// area.
-async function geocodeCensusNearby(query) {
+// Census fallback for what the Arlington and Virginia geocoders can't place
+// (D.C., Maryland, the odd gap): tries the query with Arlington assumed, then
+// just Virginia, and keeps only hits inside `inArea`.
+async function geocodeCensusNearby(query, inArea) {
   let variants;
   if (/\bva\b|virginia|\bdc\b|d\.c\./i.test(query)) variants = [query];
   else if (query.includes(',')) variants = [query, `${query}, VA`];
@@ -83,18 +141,22 @@ async function geocodeCensusNearby(query) {
     const m = data?.result?.addressMatches?.[0];
     if (!m) continue;
     const { x, y } = m.coordinates;
-    if (!inEmbedArea(x, y)) continue;
+    if (!inArea(x, y)) continue;
     return { lng: x, lat: y, matched: m.matchedAddress };
   }
   return null;
 }
 
-// Arlington GIS first, Census fallback; null unless in or just around
-// Arlington. -> { lng, lat, matched, geocoder }
-async function geocodeNearby(query) {
-  let geo = await geocodeArlington(query);
-  if (geo && inEmbedArea(geo.lng, geo.lat)) return { ...geo, geocoder: 'Arlington County GIS' };
-  geo = await geocodeCensusNearby(query);
+// Arlington GIS, then Virginia's statewide geocoder, then the Census; null
+// unless the hit is inside `inArea` (inLookupArea or inEmbedArea).
+// -> { lng, lat, matched, geocoder }
+async function geocodeNearby(query, inArea) {
+  let geo = null;
+  try { geo = await geocodeArlington(query); } catch { /* fall through */ }
+  if (geo && inArea(geo.lng, geo.lat)) return { ...geo, geocoder: 'Arlington County GIS' };
+  geo = await geocodeVirginia(query, inArea);
+  if (geo) return { ...geo, geocoder: 'Virginia statewide geocoder (VGIN)' };
+  geo = await geocodeCensusNearby(query, inArea);
   return geo && { ...geo, geocoder: 'U.S. Census geocoder' };
 }
 
@@ -123,7 +185,7 @@ function result(sentence, structured) {
   };
 }
 
-function refusal(sentence = 'Address not found in or near Arlington.') {
+function refusal(sentence = 'Address not found in the Arlington–Fairfax County area.') {
   return result(sentence, { status: 'not_found' });
 }
 
@@ -182,19 +244,22 @@ function located(label, res, info = {}) {
 
 export class NeighborhoodMCP extends McpAgent {
   server = new McpServer(
-    { name: 'arlnow-neighborhoods', version: '1.1.0' },
+    { name: 'arlnow-neighborhoods', version: '1.2.0' },
     {
       instructions:
         'Look up which ARLnow Arlington, Virginia neighborhood an address, ' +
         'block, intersection, or coordinate falls in, including any ' +
-        'neighborhood it borders. For places just outside Arlington it ' +
-        'reports the actual jurisdiction instead — the City of Falls Church, ' +
-        'the City of Alexandria, Fairfax County, Washington, D.C. — which ' +
-        'often differs from the mailing address (most "Falls Church, VA" ' +
-        'addresses are in Fairfax County). Covers Arlington plus a few miles ' +
-        'around it only; anything farther is "not found" with no ' +
-        'coordinates. Use list_neighborhoods for canonical spellings. ' +
-        'generate_pin_embed turns a list of addresses into a ready-to-paste ' +
+        'neighborhood it borders. For places outside Arlington it reports ' +
+        'the actual jurisdiction instead — the City of Falls Church, the ' +
+        'City of Alexandria, Fairfax County, the City of Fairfax, ' +
+        'Washington, D.C. — which often differs from the mailing address ' +
+        '(most "Falls Church, VA" and many "Alexandria, VA" addresses are in ' +
+        'Fairfax County). Lookups cover Arlington, Alexandria, Falls Church, ' +
+        'the City of Fairfax and all of Fairfax County (Reston, Tysons, ' +
+        'Kingstowne…), plus the edges of the counties around them; anything ' +
+        'farther is "not found" with no coordinates. Use list_neighborhoods ' +
+        'for canonical spellings. generate_pin_embed turns a list of ' +
+        'addresses in or just around Arlington into a ready-to-paste ' +
         'responsive <iframe> pin map for ARLnow articles.',
     },
   );
@@ -204,19 +269,21 @@ export class NeighborhoodMCP extends McpAgent {
       'lookup_neighborhood',
       {
         description:
-          'Given a street address, block, or intersection in or just around ' +
-          'Arlington, Virginia (e.g. "3100 Columbia Pike", "2000 block of N ' +
-          'Quincy St", "300 Park Ave, Falls Church"), say where it is. In ' +
-          "Arlington: the ARLnow neighborhood it's in plus any neighborhood " +
-          'it borders (writers phrase locations as "on the border of X and ' +
-          'Y"). Just outside Arlington: the actual jurisdiction (`status: ' +
-          '"other_jurisdiction"`, `jurisdiction`: "Falls Church", ' +
-          '"Alexandria", "Fairfax County", "Washington, D.C.") — the real ' +
-          'one, not the mailing-address city — with no neighborhood. Every ' +
-          'result includes `jurisdiction`, and `jurisdictionBorderPhrase` ' +
-          'when the point sits on a county/city line. Anything more than a ' +
-          'few miles from Arlington returns "Address not found in or near ' +
-          'Arlington." with no coordinates.',
+          'Given a street address, block, or intersection in Arlington, ' +
+          'Alexandria, Falls Church, the City of Fairfax or Fairfax County, ' +
+          'Virginia (e.g. "3100 Columbia Pike", "2000 block of N Quincy St", ' +
+          '"300 Park Ave, Falls Church", "11900 Market St, Reston"), say ' +
+          "where it is. In Arlington: the ARLnow neighborhood it's in plus " +
+          'any neighborhood it borders (writers phrase locations as "on the ' +
+          'border of X and Y"). Outside Arlington: the actual jurisdiction ' +
+          '(`status: "other_jurisdiction"`, `jurisdiction`: "Falls Church", ' +
+          '"Alexandria", "Fairfax County", "City of Fairfax", "Washington, ' +
+          'D.C.", or a neighboring county near the edge of the region) — the ' +
+          'real one, not the mailing-address city — with no neighborhood. ' +
+          'Every result includes `jurisdiction`, and ' +
+          '`jurisdictionBorderPhrase` when the point sits on a county/city ' +
+          'line. Anything outside that region returns "Address not found in ' +
+          'the Arlington–Fairfax County area." with no coordinates.',
         inputSchema: {
           query: z.string().describe(
             'A street address, "NNNN block of STREET", or "STREET & STREET". ' +
@@ -225,7 +292,7 @@ export class NeighborhoodMCP extends McpAgent {
         annotations: { readOnlyHint: true, openWorldHint: true },
       },
       async ({ query }) => {
-        const geo = await geocodeNearby(parseBlock(query));
+        const geo = await geocodeNearby(parseBlock(query), inLookupArea);
         if (!geo) return refusal();
         return located(query, locatePoint(geo.lng, geo.lat), {
           matched: geo.matched, lat: geo.lat, lng: geo.lng, geocoder: geo.geocoder,
@@ -237,12 +304,13 @@ export class NeighborhoodMCP extends McpAgent {
       'lookup_by_coordinates',
       {
         description:
-          'Given a latitude/longitude in or just around Arlington, Virginia ' +
-          '(WGS84), return the ARLnow neighborhood and any bordering ' +
-          'neighborhood — or, just outside Arlington, the jurisdiction it is ' +
-          'in (Falls Church, Alexandria, Fairfax County, Washington, D.C.). ' +
-          'Returns "Those coordinates are not in or near Arlington." for ' +
-          'points more than a few miles away.',
+          'Given a latitude/longitude (WGS84) in Arlington, Alexandria, Falls ' +
+          'Church, the City of Fairfax or Fairfax County, Virginia, return ' +
+          'the ARLnow neighborhood and any bordering neighborhood — or, ' +
+          'outside Arlington, the jurisdiction it is in (Falls Church, ' +
+          'Alexandria, Fairfax County, City of Fairfax, Washington, D.C.). ' +
+          'Returns "Those coordinates are not in the Arlington–Fairfax ' +
+          'County area." for points outside that region.',
         inputSchema: {
           lat: z.number().describe('Latitude (WGS84), e.g. 38.8816'),
           lng: z.number().describe('Longitude (WGS84), e.g. -77.1117'),
@@ -250,9 +318,9 @@ export class NeighborhoodMCP extends McpAgent {
         annotations: { readOnlyHint: true },
       },
       async ({ lat, lng }) => {
-        const res = inEmbedArea(lng, lat) ? locatePoint(lng, lat) : { kind: 'outside' };
+        const res = inLookupArea(lng, lat) ? locatePoint(lng, lat) : { kind: 'outside' };
         if (res.kind === 'outside') {
-          return refusal('Those coordinates are not in or near Arlington.');
+          return refusal('Those coordinates are not in the Arlington–Fairfax County area.');
         }
         return located(`(${lat.toFixed(5)}, ${lng.toFixed(5)})`, res, { lat, lng });
       },
@@ -295,7 +363,7 @@ export class NeighborhoodMCP extends McpAgent {
         const placed = [];
         const failed = [];
         const results = await Promise.all(pins.map(async (pin) => {
-          const geo = await geocodeNearby(parseBlock(pin.address));
+          const geo = await geocodeNearby(parseBlock(pin.address), inEmbedArea);
           if (!geo) return { pin, geo: null };
           const d = describe(locatePoint(geo.lng, geo.lat));
           return { pin, geo, d, jurisdiction: d.jurisdiction || 'Outside Arlington' };

@@ -1,16 +1,23 @@
-/* Shared browser geocoding — Arlington County GIS first, U.S. Census JSONP
- * fallback, both constrained to the embed area (Arlington plus a few miles
- * around it; see EMBED_BOUNDS in classify.js). Used by the main map (app.js)
+/* Shared browser geocoding — Arlington County GIS first, then Virginia's
+ * statewide geocoder, then a U.S. Census JSONP fallback, all constrained to
+ * the embed area (Arlington plus a few miles around it; see EMBED_BOUNDS in
+ * classify.js). The MCP worker runs the same three in the same order. Used by the main map (app.js)
  * and the pin-drop embed builder (pin-drop.js). Browser-only: the Census
  * calls inject <script> tags (the Census geocoder has no CORS, only JSONP). */
 
 // Versioned import: these exports are newer than some cached classify.js
 // copies, and GitHub Pages caches each file independently for 10 minutes.
-import { inEmbedArea, jurisdictionName } from './classify.js?v=4';
+import { inEmbedArea, jurisdictionName } from './classify.js?v=5';
 
 const ARL_GEOCODER =
   'https://arlgis.arlingtonva.us/arcgis/rest/services/Geoprocessing/' +
   'Composite_AddPnt_Stnet/GeocodeServer/findAddressCandidates';
+// Virginia's statewide locator (VGIN): building-level address points for
+// every locality, so Falls Church, Alexandria and Fairfax County addresses
+// land on the building rather than an interpolated spot along the street.
+const VA_GEOCODER =
+  'https://vginmaps.vdem.virginia.gov/arcgis/rest/services/Geocoding/' +
+  'VGIN_Composite_Locator/GeocodeServer/findAddressCandidates';
 const CENSUS = 'https://geocoding.geo.census.gov/geocoder';
 
 export async function geocodeArlington(query) {
@@ -33,6 +40,45 @@ export async function geocodeArlington(query) {
   const c = ok[0];
   return { lng: c.location.x, lat: c.location.y, matched: c.address,
            source: 'Arlington County GIS' };
+}
+
+// Only real address matches — not a street's centroid, a ZIP code or a
+// landmark guess.
+const VA_ADDR_TYPES = new Set([
+  'PointAddress', 'Subaddress', 'StreetAddress', 'StreetAddressExt', 'StreetInt',
+]);
+
+// Virginia statewide geocoder, keeping only hits in the embed area. A query
+// without a state gets ", VA" appended as a second try.
+export async function geocodeVirginia(query) {
+  const variants = /\bva\b|virginia|\bdc\b|d\.c\./i.test(query)
+    ? [query]
+    : [query, `${query}, VA`];
+  for (const q of variants) {
+    let data;
+    try {
+      data = await (await fetch(`${VA_GEOCODER}?${new URLSearchParams({
+        SingleLine: q,
+        outSR: '4326',
+        outFields: 'Loc_name,Addr_type',
+        maxLocations: '10',
+        f: 'json',
+      })}`)).json();
+    } catch {
+      continue;
+    }
+    const ok = (data.candidates || []).filter((c) =>
+      c.score >= 90 && VA_ADDR_TYPES.has(c.attributes?.Addr_type) &&
+      inEmbedArea(c.location.x, c.location.y));
+    if (!ok.length) continue;
+    ok.sort((a, b) =>
+      (b.score - a.score) ||
+      ((b.attributes?.Addr_type === 'PointAddress') - (a.attributes?.Addr_type === 'PointAddress')));
+    const c = ok[0];
+    return { lng: c.location.x, lat: c.location.y, matched: c.address,
+             source: 'Virginia statewide geocoder (VGIN)' };
+  }
+  return null;
 }
 
 // JSONP request to a Census geocoder endpoint; resolves null on error/timeout.
@@ -76,12 +122,14 @@ export async function geocodeCensus(query) {
   return null;
 }
 
-// Arlington GIS first, Census fallback; null when nothing matches nearby.
-// Callers decide what to do with in-area but out-of-county results.
+// Arlington GIS, then Virginia's statewide geocoder, then the Census; null
+// when nothing matches nearby. Callers decide what to do with in-area but
+// out-of-county results.
 export async function geocode(query) {
   let geo = null;
   try { geo = await geocodeArlington(query); } catch { /* fall through */ }
   if (geo && !inEmbedArea(geo.lng, geo.lat)) geo = null;
+  if (!geo) geo = await geocodeVirginia(query);
   if (!geo) geo = await geocodeCensus(query);
   return geo;
 }

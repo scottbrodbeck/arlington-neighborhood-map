@@ -35,10 +35,21 @@ await call('lookup_neighborhood', { query: 'Columbia Pike & Carlin Springs Rd' }
 await call('lookup_neighborhood', { query: '1600 Pennsylvania Ave NW, Washington DC' });
 await call('lookup_by_coordinates', { lat: 38.8895, lng: -77.0353 }); // DC coords
 await call('lookup_by_coordinates', { lat: 38.8859, lng: -77.1568 }); // East Falls Church Metro
-// Scope guard — beyond the mapped area must refuse with NO coordinates
-await call('lookup_neighborhood', { query: '350 5th Ave, New York' });
+// The rest of the lookup region: all of Fairfax County and the cities in it
 await call('lookup_neighborhood', { query: '11900 Market St, Reston, VA' });
+await call('lookup_neighborhood', { query: '5955 Kingstowne Towne Ctr, Alexandria, VA' }); // Fairfax County (shopping center the Census misses)
+await call('lookup_neighborhood', { query: '6500 Little River Tpke, Alexandria' }); // Fairfax County (shopping center the Census misses)
+await call('lookup_neighborhood', { query: '10455 Armstrong St, Fairfax, VA' }); // City of Fairfax (City Hall)
+await call('lookup_neighborhood', { query: '12000 Government Center Pkwy, Fairfax, VA' }); // Fairfax County (shopping center the Census misses)
+await call('lookup_neighborhood', { query: '1961 Chain Bridge Rd, Tysons, VA' });
+await call('lookup_neighborhood', { query: '14200 Centreville Sq, Centreville, VA' });
+await call('lookup_neighborhood', { query: '8800 Richmond Hwy, Alexandria, VA' });
 await call('lookup_by_coordinates', { lat: 38.958, lng: -77.357 }); // Reston coords
+// Scope guard — outside the region must refuse with NO coordinates
+await call('lookup_neighborhood', { query: '350 5th Ave, New York' });
+await call('lookup_neighborhood', { query: '900 E Broad St, Richmond, VA' });
+await call('lookup_neighborhood', { query: '25 W Market St, Leesburg, VA' });
+await call('lookup_by_coordinates', { lat: 37.5407, lng: -77.4360 }); // Richmond coords
 const ln = await call('list_neighborhoods', {});
 const parsed = JSON.parse(ln[1]);
 console.log('list_neighborhoods count:', parsed.count,

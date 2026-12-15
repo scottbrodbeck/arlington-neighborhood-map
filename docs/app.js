@@ -5,8 +5,8 @@
 
 // Versioned imports: GitHub Pages caches each file separately for 10 minutes,
 // so a new app.js must not pair with a stale classify.js / geocode.js.
-import { locate, parseBlock, describe } from './classify.js?v=4';
-import { geocode } from './geocode.js?v=4';
+import { locate, parseBlock, describe } from './classify.js?v=5';
+import { geocode } from './geocode.js?v=5';
 
 // Arlington County bounds — used only to constrain the map's pannable area.
 const COUNTY_BBOX = [-77.1723, 38.8275, -77.0310, 38.9344];

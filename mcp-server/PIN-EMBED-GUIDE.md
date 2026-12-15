@@ -82,21 +82,33 @@ it is:
 
 - **In Arlington:** the ARLnow neighborhood, plus "On the border of the X and
   Y neighborhoods." when it sits near a neighborhood line.
-- **Just outside Arlington:** `status: "other_jurisdiction"` and the
+- **Outside Arlington:** `status: "other_jurisdiction"` and the
   jurisdiction — "the City of Falls Church", "the City of Alexandria",
-  "Fairfax County", "Washington, D.C." There are no neighborhoods outside
-  Arlington.
+  "Fairfax County", "the City of Fairfax", "Washington, D.C." There are no
+  neighborhoods outside Arlington.
 - **Near a county or city line:** `jurisdictionBorderPhrase`, e.g. "On the
   border of Arlington and Falls Church."
 
 Every result has a `jurisdiction` field. Trust it over the mailing address:
-most "Falls Church, VA" addresses are actually in Fairfax County, and the tool
-reports the real jurisdiction. Include the city when asking about a place
-outside Arlington (`"300 Park Ave, Falls Church"`). Addresses just outside
-Arlington are placed by a less precise geocoder, so for one right on a
-boundary street, treat the answer as "on the line" rather than certain.
-Anything more than a few miles from Arlington returns "Address not found in or
-near Arlington."
+most "Falls Church, VA" addresses and many "Alexandria, VA" ones (Kingstowne,
+Route 1) are actually in Fairfax County, and the tool reports the real
+jurisdiction. Include the city when asking about a place outside Arlington
+(`"300 Park Ave, Falls Church"`, `"11900 Market St, Reston"`).
+
+**Coverage:** lookups work across Arlington, Alexandria, Falls Church, the
+City of Fairfax and all of Fairfax County (Reston, Herndon, Tysons, Vienna,
+Centreville, Kingstowne, Mount Vernon…). Addresses near the edge of that
+region that fall in a neighboring county (Loudoun, Prince William,
+Montgomery, Prince George's) or in D.C. are named too. Anything farther —
+Leesburg, Richmond — returns "Address not found in the Arlington–Fairfax
+County area." This is wider than the pin-map tool, which only places pins in
+the few miles around Arlington.
+
+Virginia addresses are matched to building locations by the state's official
+geocoder; D.C. and Maryland addresses fall back to a less precise one, so
+treat one right on a boundary street as "on the line". A `not_found` for an
+address inside the region usually means a typo, a missing city, or an address
+too new to be in the state's records.
 
 ## Example exchange
 
